@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Micro:bit 加速度リアルタイムモニター</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* 3D表示用のスタイル */
+        .scene {
+            perspective: 600px;
+        }
+        .board {
+            width: 160px;
+            height: 130px;
+            position: relative;
+            transform-style: preserve-3d;
+            transition: transform 0.1s ease-out;
+        }
+        .board-face {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            border-radius: 8px;
+            border: 2px solid #1e293b;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            backface-visibility: hidden;
+        }
+        .board-front {
+            background-color: #111827;
+            color: white;
+            transform: translateZ(5px);
+        }
+        .board-back {
+            background-color: #1f2937;
+            color: #9ca3af;
+            transform: rotateY(180deg) translateZ(5px);
+        }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen font-sans">
+
+    <div class="container mx-auto px-4 py-8 max-w-6xl">
+        <!-- ヘッダー -->
+        <header class="flex flex-col md:flex-row md:items-center md:justify-between border-b border-slate-800 pb-6 mb-8">
+            <div>
+                <h1 class="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-teal-400 to-cyan-500 bg-clip-text text-transparent">
+                    Micro:bit 加速度リアルタイムモニター
+                </h1>
+                <p class="text-slate-400 mt-1 text-sm md:text-base">
+                    Web Serial APIを利用して、Micro:bitから送信される加速度データをリアルタイムにグラフ化・3D可視化します。
+                </p>
+            </div>
+            
+            <!-- 接続ステータス -->
+            <div class="mt-4 md:mt-0 flex items-center space-x-3">
+                <span id="statusBadge" class="inline-flex items-center px-3 py-1.5 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                    <span class="w-2.5 h-2.5 rounded-full bg-rose-500 mr-2 animate-pulse"></span>
+                    未接続
+                </span>
+                <select id="baudRate" class="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-cyan-500">
+                    <option value="115200" selected>115200 bps (推奨)</option>
+                    <option value="9600">9600 bps</option>
+                </select>
+                <button id="connectBtn" class="bg-cyan-600 hover:bg-cyan-500 text-white font-medium px-5 py-1.5 rounded-lg text-sm transition-all duration-200 shadow-lg shadow-cyan-900/30 flex items-center space-x-2">
+                    <i data-lucide="usb" class="w-4 h-4"></i>
+                    <span>接続する</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- 非対応ブラウザ警告 -->
+        <div id="browserWarning" class="hidden bg-amber-500/10 border border-amber-500/30 text-amber-400 p-4 rounded-xl mb-8 flex items-start space-x-3">
+            <i data-lucide="alert-triangle" class="w-5 h-5 mt-0.5 shrink-0"></i>
+            <div>
+                <h4 class="font-semibold text-amber-200">お使いのブラウザはWeb Serial APIに未対応です</h4>
+                <p class="text-xs text-amber-400/80 mt-1">
+                    このアプリはGoogle ChromeやMicrosoft Edgeなど、Web Serial APIに対応したブラウザで動作します（SafariやFirefox、モバイルブラウザは非対応です）。
+                </p>
+            </div>
+        </div>
+
+        <!-- カスタム通知ポップアップ (alert代替) -->
+        <div id="notificationArea" class="hidden bg-rose-500/15 border border-rose-500/30 text-rose-300 p-4 rounded-xl mb-8 flex items-start justify-between">
+            <div class="flex items-start space-x-3">
+                <i data-lucide="x-circle" class="w-5 h-5 mt-0.5 shrink-0 text-rose-400"></i>
+                <div>
+                    <h4 class="font-semibold text-rose-100" id="notificationTitle">エラーが発生しました</h4>
+                    <p class="text-xs text-rose-300/80 mt-1" id="notificationMsg">詳細情報がここに入ります。</p>
+                </div>
+            </div>
+            <button onclick="closeNotification()" class="text-rose-400 hover:text-rose-200">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+
+        <!-- メイングリッド -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-8">
+            
+            <!-- 数値パネル & 3D傾き表示 (1カラム) -->
+            <div class="space-y-6">
+                <!-- 数値表示 -->
+                <div class="bg-slate-800/50 border border-slate-700/50 rounded-2xl p-6 backdrop-blur-sm">
+                    <h3 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4 flex items-center">
+                        <i data-lucide="activity" class="w-4 h-4 mr-2 text-cyan-400"></i>
+                        リアルタイム測定値 (単位: mg)
+                    </h3>
+                    
+                    <div class="space-y-4">
+                        <!-- X軸 -->
+                        <div class="bg-slate-900/60 rounded-xl p-3 border border-slate-800 flex items-center justify-between">
+                            <div>
+                                <span class="text-xs text-rose-400 font-bold block">X軸 (左右の傾き)</span>
+                                <span id="valX" class="text-2xl font-mono font-bold text-slate-100">0</span>
+                            </div>
+                            <div class="w-1/2 bg-slate-800 h-2 rounded-full overflow-hidden">
+                                <div id="barX" class="bg-rose-500 h-full w-1/2 transition-all duration-100" style="margin-left: 25%;"></div>
+                            </div>
+                        </div>
+
+                        <!-- Y軸 -->
+                        <div class="bg-slate-900/60 rounded-xl p-3 border border-slate-800 flex items-center justify-between">
+                            <div>
+                                <span class="text-xs text-emerald-400 font-bold block">Y軸 (前後の傾き)</span>
+                                <span id="valY" class="text-2xl font-mono font-bold text-slate-100">0</span>
+                            </div>
+                            <div class="w-1/2 bg-slate-800 h-2 rounded-full overflow-hidden">
+                                <div id="barY" class="bg-emerald-500 h-full w-1/2 transition-all duration-100" style="margin-left: 25%;"></div>
+                            </div>
+                        </div>
+
+                        <!-- Z軸 -->
+                        <div class="bg-slate-900/60 rounded-xl p-3 border border-slate-800 flex items-center justify-between">
+                            <div>
+                                <span class="text-xs text-cyan-400 font-bold block">Z軸 (上下の加速)</span>
+                                <span id="valZ" class="text-2xl font-mono font-bold text-slate-100">0</span>
+                            </div>
+                            <div class="w-1/2 bg-slate-800 h-2 rounded-full overflow-hidden">
+                                <div id="barZ" class="bg-cyan-500 h-full w-1/2 transition-all duration-100" style="margin-left: 25%;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3D傾きプレビュー -->
+                <div class="bg-slate-800/50 border border-slate-700/50 rounded-2xl p-6 backdrop-blur-sm flex flex-col items-center">
+                    <h3 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-8 w-full flex items-center">
+                        <i data-lucide="rotate-3d" class="w-4 h-4 mr-2 text-purple-400"></i>
+                        Micro:bit 3D姿勢シミュレータ
+                    </h3>
+                    
+                    <div class="scene my-8">
+                        <div id="microbitBoard" class="board">
+                            <!-- 表 -->
+                            <div class="board-face board-front shadow-2xl">
+                                <div class="text-[9px] text-yellow-400 font-bold tracking-widest uppercase mb-1">micro:bit</div>
+                                <!-- LED簡易表示 -->
+                                <div class="grid grid-cols-5 gap-1.5 my-2">
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-500 shadow-md shadow-red-500/50"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-500 shadow-md shadow-red-500/50"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-500 shadow-md shadow-red-500/50"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-500 shadow-md shadow-red-500/50"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-500 shadow-md shadow-red-500/50"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-500 shadow-md shadow-red-500/50"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-500 shadow-md shadow-red-500/50"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                    <div class="w-2 h-2 rounded-sm bg-red-600/30"></div>
+                                </div>
+                                <div class="flex justify-between w-full px-4 text-[10px] text-slate-400 mt-2">
+                                    <span>Aボタン</span>
+                                    <span>Bボタン</span>
+                                </div>
+                            </div>
+                            <!-- 裏 -->
+                            <div class="board-face board-back">
+                                <span class="text-xs">BACK SIDE</span>
+                            </div>
+                        </div>
+                    </div>
+                    <p class="text-xs text-slate-500 mt-4 text-center">
+                        実機の傾きに連動して上記のボードがリアルタイムに傾きます。
+                    </p>
+                </div>
+            </div>
+
+            <!-- 折れ線グラフ表示 (2カラム) -->
+            <div class="lg:col-span-2 bg-slate-800/50 border border-slate-700/50 rounded-2xl p-6 backdrop-blur-sm flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between mb-6">
+                        <h3 class="text-sm font-semibold text-slate-400 uppercase tracking-wider flex items-center">
+                            <i data-lucide="trending-up" class="w-4 h-4 mr-2 text-emerald-400"></i>
+                            リアルタイム波形
+                        </h3>
+                        <div class="flex items-center space-x-2">
+                            <button id="clearBtn" class="bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs px-3 py-1 rounded transition">
+                                グラフクリア
+                            </button>
+                            <button id="exportCsvBtn" class="bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 text-xs px-3 py-1 rounded transition border border-emerald-500/30 flex items-center space-x-1">
+                                <i data-lucide="download" class="w-3 h-3"></i>
+                                <span>CSV出力</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="relative w-full h-[320px]">
+                        <canvas id="realtimeChart"></canvas>
+                    </div>
+                </div>
+                
+                <div class="border-t border-slate-700/50 pt-4 mt-6 flex justify-between items-center text-xs text-slate-400">
+                    <div>
+                        <span class="mr-4"><strong class="text-rose-400">━</strong> X軸: 左右の傾き (-2000 ～ +2000 mg)</span>
+                        <span class="mr-4"><strong class="text-emerald-400">━</strong> Y軸: 前後の傾き (-2000 ～ +2000 mg)</span>
+                        <span><strong class="text-cyan-400">━</strong> Z軸: 上下の重力 (-2000 ～ +2000 mg)</span>
+                    </div>
+                    <div>データ数: <span id="dataCount" class="font-mono text-slate-200">0</span></div>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- 使い方 & Micro:bit用コードセクション -->
+        <section class="bg-slate-800/30 border border-slate-700/30 rounded-2xl p-6">
+            <h2 class="text-xl font-bold mb-4 flex items-center text-cyan-400">
+                <i data-lucide="book-open" class="w-5 h-5 mr-2"></i>
+                プログラムの動かし方・使い方
+            </h2>
+            
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm text-slate-300">
+                <!-- 手順 -->
+                <div>
+                    <h3 class="font-bold text-slate-200 mb-2">1. 使用手順</h3>
+                    <ol class="list-decimal pl-5 space-y-2 text-slate-400">
+                        <li>右側のプログラムをコピーして <a href="https://makecode.microbit.org/" target="_blank" class="text-cyan-400 hover:underline">MakeCode for micro:bit</a> に貼り付けます。</li>
+                        <li>Micro:bitをUSBケーブルでPCに接続し、プログラムを書き込み(ダウンロード)します。</li>
+                        <li>この画面右上の「<strong class="text-cyan-400">接続する</strong>」ボタンを押して、接続した「<strong class="text-slate-200">BBC micro:bit</strong>」のポートを選びます。</li>
+                        <li>接続が成功すると、波形グラフと3Dシミュレータが動作を開始します。</li>
+                    </ol>
+                </div>
+
+                <!-- プログラムコード -->
+                <div>
+                    <div class="flex items-center justify-between mb-2">
+                        <h3 class="font-bold text-slate-200">2. Micro:bit書き込み用コード (JavaScript)</h3>
+                        <button onclick="copyCode()" class="bg-slate-700 hover:bg-slate-600 text-xs text-slate-200 px-2 py-1 rounded transition flex items-center space-x-1">
+                            <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                            <span>コピー</span>
+                        </button>
+                    </div>
+                    <pre id="microbitCode" class="bg-slate-900 border border-slate-800 rounded-lg p-3 text-xs font-mono text-slate-300 overflow-x-auto h-[160px]">
+// ずっと実行するループ
+basic.forever(function () {
+    // X, Y, Zの加速度をシリアル出力する
+    serial.writeValue("x", input.acceleration(Dimension.X))
+    serial.writeValue("y", input.acceleration(Dimension.Y))
+    serial.writeValue("z", input.acceleration(Dimension.Z))
+    // 50ミリ秒(秒間20回)待つ
+    basic.pause(50)
+})</pre>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- JavaScript ロジック -->
+    <script>
+        // Lucideアイコンの初期化
+        lucide.createIcons();
+
+        // 状態保持
+        let port;
+        let reader;
+        let isConnected = false;
+        let csvData = [];
+        let keepReading = true;
+
+        // UI要素
+        const connectBtn = document.getElementById('connectBtn');
+        const statusBadge = document.getElementById('statusBadge');
+        const baudRateSelect = document.getElementById('baudRate');
+        const valXText = document.getElementById('valX');
+        const valYText = document.getElementById('valY');
+        const valZText = document.getElementById('valZ');
+        const barX = document.getElementById('barX');
+        const barY = document.getElementById('barY');
+        const barZ = document.getElementById('barZ');
+        const microbitBoard = document.getElementById('microbitBoard');
+        const dataCountText = document.getElementById('dataCount');
+        const clearBtn = document.getElementById('clearBtn');
+        const exportCsvBtn = document.getElementById('exportCsvBtn');
+        const browserWarning = document.getElementById('browserWarning');
+        const notificationArea = document.getElementById('notificationArea');
+        const notificationTitle = document.getElementById('notificationTitle');
+        const notificationMsg = document.getElementById('notificationMsg');
+
+        // Web Serial API対応チェック
+        if (!('serial' in navigator)) {
+            browserWarning.classList.remove('hidden');
+            connectBtn.disabled = true;
+            connectBtn.classList.add('opacity-50', 'cursor-not-allowed');
+        }
+
+        // カスタム通知表示
+        function showNotification(title, msg) {
+            notificationTitle.innerText = title;
+            notificationMsg.innerText = msg;
+            notificationArea.classList.remove('hidden');
+        }
+
+        function closeNotification() {
+            notificationArea.classList.add('hidden');
+        }
+
+        // コピー機能
+        function copyCode() {
+            const codeText = document.getElementById('microbitCode').innerText;
+            // iframe制限対策の代替コピー手段
+            const tempTextArea = document.createElement("textarea");
+            tempTextArea.value = codeText;
+            document.body.appendChild(tempTextArea);
+            tempTextArea.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempTextArea);
+            
+            showNotification("コピー完了", "プログラムコードをクリップボードにコピーしました！");
+            setTimeout(() => { closeNotification(); }, 3000);
+        }
+
+        // Chart.js初期化
+        const ctx = document.getElementById('realtimeChart').getContext('2d');
+        const maxPoints = 100; // グラフに表示する最大データ点数
+        
+        const chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: Array(maxPoints).fill(''),
+                datasets: [
+                    {
+                        label: 'X軸',
+                        borderColor: '#f43f5e', // rose-500
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        data: Array(maxPoints).fill(0),
+                        tension: 0.1
+                    },
+                    {
+                        label: 'Y軸',
+                        borderColor: '#10b981', // emerald-500
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        data: Array(maxPoints).fill(0),
+                        tension: 0.1
+                    },
+                    {
+                        label: 'Z軸',
+                        borderColor: '#06b6d4', // cyan-500
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        data: Array(maxPoints).fill(1000), // 静止時、重力加速度1G(約1000mg)
+                        tension: 0.1
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: false, // 高速化のためアニメーションはオフにする
+                scales: {
+                    x: {
+                        grid: { color: '#334155' },
+                        ticks: { display: false }
+                    },
+                    y: {
+                        grid: { color: '#334155' },
+                        suggestedMin: -2000,
+                        suggestedMax: 2000,
+                        ticks: { color: '#94a3b8' }
+                    }
+                },
+                plugins: {
+                    legend: { display: false }
+                }
+            }
+        });
+
+        // 接続処理
+        connectBtn.addEventListener('click', async () => {
+            if (isConnected) {
+                // 切断処理
+                disconnect();
+            } else {
+                // 接続処理
+                try {
+                    const baudRate = parseInt(baudRateSelect.value);
+                    port = await navigator.serial.requestPort();
+                    await port.open({ baudRate: baudRate });
+                    
+                    isConnected = true;
+                    keepReading = true;
+                    updateUIConnected();
+                    readSerialLoop();
+                } catch (err) {
+                    console.error('接続エラー:', err);
+                    showNotification("接続できませんでした", "ポートが選択されなかったか、既に別のアプリケーションで開かれている可能性があります。");
+                }
+            }
+        });
+
+        // UI切替（接続時）
+        function updateUIConnected() {
+            connectBtn.innerHTML = '<i data-lucide="power" class="w-4 h-4"></i><span>切断する</span>';
+            connectBtn.classList.remove('bg-cyan-600', 'hover:bg-cyan-500');
+            connectBtn.classList.add('bg-rose-600', 'hover:bg-rose-500');
+            
+            statusBadge.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-emerald-500 mr-2 animate-ping"></span>接続中';
+            statusBadge.classList.remove('bg-rose-500/10', 'text-rose-400', 'border-rose-500/20');
+            statusBadge.classList.add('bg-emerald-500/10', 'text-emerald-400', 'border-emerald-500/20');
+            lucide.createIcons();
+        }
+
+        // UI切替（切断時）
+        function updateUIDisconnected() {
+            connectBtn.innerHTML = '<i data-lucide="usb" class="w-4 h-4"></i><span>接続する</span>';
+            connectBtn.classList.remove('bg-rose-600', 'hover:bg-rose-500');
+            connectBtn.classList.add('bg-cyan-600', 'hover:bg-cyan-500');
+            
+            statusBadge.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-rose-500 mr-2"></span>未接続';
+            statusBadge.classList.remove('bg-emerald-500/10', 'text-emerald-400', 'border-emerald-500/20');
+            statusBadge.classList.add('bg-rose-500/10', 'text-rose-400', 'border-rose-500/20');
+            lucide.createIcons();
+        }
+
+        // 切断処理
+        async function disconnect() {
+            keepReading = false;
+            if (reader) {
+                try {
+                    await reader.cancel();
+                } catch (e) {}
+            }
+            if (port) {
+                try {
+                    await port.close();
+                } catch (e) {}
+            }
+            isConnected = false;
+            updateUIDisconnected();
+        }
+
+        // シリアル受信ループ
+        async function readSerialLoop() {
+            const decoder = new TextDecoderStream();
+            const inputClosed = port.readable.pipeTo(decoder.writable);
+            const inputStream = decoder.readable;
+            reader = inputStream.getReader();
+
+            let buffer = "";
+            let currentX = 0;
+            let currentY = 0;
+            let currentZ = 0;
+
+            try {
+                while (keepReading) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    
+                    if (value) {
+                        buffer += value;
+                        // 改行コードで区切って解析
+                        let lines = buffer.split("\r\n");
+                        // 最後の未完成行をバッファに戻す
+                        buffer = lines.pop(); 
+
+                        for (let line of lines) {
+                            line = line.trim();
+                            if (line.includes(':')) {
+                                let parts = line.split(':');
+                                let key = parts[0].trim().toLowerCase();
+                                let val = parseFloat(parts[1]);
+
+                                if (!isNaN(val)) {
+                                    if (key === 'x') currentX = val;
+                                    if (key === 'y') currentY = val;
+                                    if (key === 'z') {
+                                        currentZ = val;
+                                        // 3軸が揃ったタイミング(Zが来た時)に描画アップデート
+                                        updateData(currentX, currentY, currentZ);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (err) {
+                console.error("シリアル読み取りエラー:", err);
+            } finally {
+                reader.releaseLock();
+                try {
+                    await inputClosed;
+                } catch (e) {}
+                disconnect();
+            }
+        }
+
+        // データ更新処理
+        function updateData(x, y, z) {
+            // テキストアップデート
+            valXText.innerText = x;
+            valYText.innerText = y;
+            valZText.innerText = z;
+
+            // プログレスバー（範囲 -2000 ～ +2000 を 0% ～ 100% に変換）
+            const scaleToPercent = (val) => {
+                let p = ((val + 2000) / 4000) * 100;
+                return Math.max(0, Math.min(100, p)) + '%';
+            };
+            barX.style.width = scaleToPercent(x);
+            barY.style.width = scaleToPercent(y);
+            barZ.style.width = scaleToPercent(z);
+
+            // 3Dシミュレーションの更新
+            // mg(ミリG)値を角度に変換（おおよそ 1000mg = 1G = 90度傾きとしてマッピング）
+            // X軸(左右の傾き) -> Y軸回転, Y軸(前後の傾き) -> X軸回転
+            const rotY = Math.max(-90, Math.min(90, (x / 1000) * 90));
+            const rotX = Math.max(-90, Math.min(90, -(y / 1000) * 90));
+            microbitBoard.style.transform = `rotateX(${rotX}deg) rotateY(${rotY}deg)`;
+
+            // チャートデータの更新
+            chart.data.datasets[0].data.shift();
+            chart.data.datasets[0].data.push(x);
+
+            chart.data.datasets[1].data.shift();
+            chart.data.datasets[1].data.push(y);
+
+            chart.data.datasets[2].data.shift();
+            chart.data.datasets[2].data.push(z);
+
+            chart.update();
+
+            // CSV保存用データに追加
+            const timestamp = new Date().toLocaleTimeString();
+            csvData.push({ timestamp, x, y, z });
+            dataCountText.innerText = csvData.length;
+        }
+
+        // グラフクリア
+        clearBtn.addEventListener('click', () => {
+            chart.data.datasets[0].data.fill(0);
+            chart.data.datasets[1].data.fill(0);
+            chart.data.datasets[2].data.fill(1000);
+            chart.update();
+            csvData = [];
+            dataCountText.innerText = "0";
+        });
+
+        // CSVエクスポート
+        exportCsvBtn.addEventListener('click', () => {
+            if (csvData.length === 0) {
+                showNotification("CSV出力エラー", "保存するデータがまだありません。接続してデータを集めてください。");
+                return;
+            }
+
+            let csvContent = "data:text/csv;charset=utf-8,時刻,X軸(mg),Y軸(mg),Z軸(mg)\n";
+            csvData.forEach(row => {
+                csvContent += `${row.timestamp},${row.x},${row.y},${row.z}\n`;
+            });
+
+            const encodedUri = encodeURI(csvContent);
+            const link = document.createElement("a");
+            link.setAttribute("href", encodedUri);
+            link.setAttribute("download", `microbit_acc_data_${Date.now()}.csv`);
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        });
+
+        // ページ終了時に自動クローズ
+        window.addEventListener('beforeunload', () => {
+            disconnect();
+        });
+    </script>
+</body>
+</html>

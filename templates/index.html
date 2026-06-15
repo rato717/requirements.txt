@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Web Serial Terminal</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 20px;
+            background-color: #f4f4f9;
+            color: #333;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .controls {
+            margin-bottom: 20px;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+        #terminal {
+            width: 100%;
+            height: 300px;
+            background-color: #1e1e1e;
+            color: #00ff00;
+            padding: 10px;
+            border-radius: 4px;
+            overflow-y: auto;
+            font-family: 'Courier New', Courier, monospace;
+            margin-bottom: 20px;
+            white-space: pre-wrap;
+            box-sizing: border-box;
+        }
+        .input-group {
+            display: flex;
+            gap: 10px;
+        }
+        input[type="text"] {
+            flex-grow: 1;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        button {
+            padding: 10px 20px;
+            cursor: pointer;
+            border: none;
+            border-radius: 4px;
+            background-color: #007bff;
+            color: white;
+            font-weight: bold;
+        }
+        button:hover {
+            background-color: #0cd59d;
+        }
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        #disconnect-btn {
+            background-color: #dc3545;
+        }
+        .status {
+            font-size: 0.9em;
+            margin-bottom: 10px;
+        }
+        .status.connected { color: green; }
+        .status.disconnected { color: red; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Web Serial Terminal</h1>
+    
+    <div id="status-text" class="status disconnected">Status: Disconnected</div>
+
+    <div class="controls">
+        <button id="connect-btn">Connect Device</button>
+        <button id="disconnect-btn" disabled>Disconnect</button>
+    </div>
+
+    <div id="terminal"></div>
+    <h2>Your ID: <span id="ws-id"></span></h2>
+
+</div>
+
+<script>
+    let port;
+    let reader;
+    let writer;
+    let keepReading = true;
+
+    let server;
+
+    let client_id = Date.now()
+    document.querySelector("#ws-id").textContent = client_id;
+    server = new WebSocket(`ws://localhost:8000/ws/${client_id}`);
+
+    const connectBtn = document.getElementById('connect-template'); // Wait, fix selector
+    const connectBtnElement = document.getElementById('connect-btn');
+    const disconnectBtnElement = document.getElementById('disconnect-btn');
+    const sendBtnElement = document.getElementById('send-btn');
+    const statusText = document.getElementById('status-text');
+
+    // ログ出力用関数
+    function logToTerminal(message) {
+        terminal.textContent += message;
+        terminal.scrollTop = terminal.scrollHeight;
+    }
+
+    // 接続処理
+    async function connect() {
+        try {
+            // 0. Microbitのみ表示するようにフィルターを定義
+            const filters = [{ usbVendorId: 0x0D28, usbProductId: 0x0204 }];
+            // 1. ポートの選択（ブラウザのダイアログが開く）
+            port = await navigator.serial.requestPort({filters});
+            
+            // 2. ポートを開く (ボーレートは必要に応じて変更してください)
+            await port.open({ baudRate: 9600 });
+
+            // UIの更新
+            statusText.textContent = "Status: Connected";
+            statusText.className = "status connected";
+            connectBtnElement.disabled = true;
+            disconnectBtnElement.disabled = false;
+
+            logToTerminal("\n--- Connected ---\n");
+
+            // 3. 読み取りループの開始
+            keepReading = true;
+            readLoop();
+
+        } catch (error) {
+            console.error( error);
+            logToTerminal(`\nError: ${error.message}\n`);
+        }
+    }
+
+    // データ読み取りループ
+    async function readLoop() {
+        while (port.readable && keepReading) {
+            reader = port.readable.getReader();
+
+            let line = "";
+            try {
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    
+                    // Uint8Arrayをテキストにデコード
+                    const text = new TextDecoder().decode(value);
+                    logToTerminal(text);
+                    line += text;
+                    if(text == "\n")
+                    {
+                        if (server)server.send(line);
+                        line="";
+                    }
+                }
+            } catch (error) {
+                logToTerminal(`\nRead Error: ${error.message}\n`);
+            } finally {
+                reader.releaseLock();
+            }
+        }
+    }
+
+
+
+    // 切断処理
+    async function disconnect() {
+        keepReading = false;
+        if (reader) await reader.cancel();
+        if (port) await port.close();
+
+        statusText.textContent = "Status: Disregulated";
+        statusText.className = "status disconnected";
+        connectBtnElement.disabled = false;
+        disconnectBtnElement.disabled = true;
+
+        logToTerminal("\n--- Disconnected ---\n");
+    }
+
+    // イベントリスナー
+    connectBtnElement.addEventListener('click', connect);
+    disconnectBtnElement.addEventListener('click', disconnect);
+
+
+</script>
+</body>
+</html>
