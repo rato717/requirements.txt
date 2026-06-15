@@ -1,3 +1,7 @@
+from http import client
+import json
+from uuid import uuid4
+
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect,Request
 from fastapi.responses import HTMLResponse
 
@@ -27,6 +31,7 @@ class ConnectionManager:
 
 manager = ConnectionManager()
 
+manager_mc = ConnectionManager()
 
 @app.get("/", response_class=HTMLResponse)
 async def get(request:Request):
@@ -39,15 +44,83 @@ async def get(request:Request):
 @app.websocket("/ws/{client_id}")
 async def websocket_endpoint(websocket: WebSocket, client_id: int):
     await manager.connect(websocket)
+    async def mc_send(cmd):
+        await manager_mc.broadcast(
+            json.dumps(
+                {
+                    "header": {
+                        "version": 1,
+                        "requestId": str(uuid4()),
+                        "messagePurpose": "commandRequest",
+                        "messageType": "commandRequest",
+                    },
+                    "body": {
+                        "version": 1,
+                        "commandLine": cmd,
+                        "origin": {"type": "player"},
+                    },
+                }
+            )
+        )
     try:
         while True:
             data = await websocket.receive_text()
-            await manager.send_personal_message(f"You wrote: {data}", websocket)
-            await manager.broadcast(f"Client #{client_id} says: {data}")
+            await mc_send(data)
+            msg =             json.dumps(
+                {
+                    "header": {
+                        "version": 1,
+                        "requestId": str(uuid4()),
+                        "messagePurpose": "commandRequest",
+                        "messageType": "commandRequest",
+                    },
+                    "body": {
+                        "version": 1,
+                        "commandLine": data,
+                        "origin": {"type": "player"},
+                    },
+                }
+            )
+            await manager.send_personal_message(f"You wrote: {msg}", websocket)
+            #await manager.broadcast(f"Client #{client_id} says: {data}")
     except WebSocketDisconnect:
         manager.disconnect(websocket)
         await manager.broadcast(f"Client #{client_id} left the chat")
 
+@app.websocket("/mc")
+async def websocket_endpoint(websocket: WebSocket):
+    
+    await manager_mc.connect(websocket)
+    msg = {
+        "header": {
+            "version": 1,
+            "requestId": "",
+            "messageType": "commandRequest",
+            "messagePurpose": "subscribe",
+        },
+        "body": {"eventName": "PlayerMessage"},
+    }
+    
+
+    try:
+
+        await manager_mc.send_personal_message(json.dumps(msg), websocket)
+        
+        while True:
+            data_str = await websocket.receive_text()
+            
+
+            data = {}
+            data = json.loads(data_str)
+            
+            if "body" in data:
+                if "message" in data["body"]:
+                    msg_text = data["body"]["message"]
+            
+                    await manager.broadcast(f"Client #mc says: {msg_text}")
+    except WebSocketDisconnect:
+        manager_mc.disconnect(websocket)
+        await manager.broadcast(f"Client #mc left the chat")
 
 if __name__ == "__main__":
     import uvicorn
